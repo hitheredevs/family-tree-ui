@@ -414,6 +414,13 @@ export function AddPersonModal() {
 	/*  Save helpers                                                       */
 	/* ------------------------------------------------------------------ */
 
+	/** e.g. "Added MANZOOR as SIRAJUDDIN's parent" — says who it was attached to */
+	function undoLabel(verb: string, name: string) {
+		const who = name.toUpperCase();
+		const rel = selectedRelative?.firstName?.toUpperCase();
+		return rel ? `${verb} ${who} as ${rel}'s ${targRelationType}` : `${verb} ${who}`;
+	}
+
 	function afterSave(displayName: string, undo: () => Promise<void>, label: string) {
 		dispatch({ type: 'PUSH_UNDO', entry: { label, action: undo } });
 		dispatch({ type: 'TREE_MUTATED' });
@@ -499,9 +506,8 @@ export function AddPersonModal() {
 				created.firstName,
 				async () => {
 					await api.deletePerson(created.id);
-					await refreshTree();
 				},
-				`Add ${targRelationType} ${created.firstName}`,
+				undoLabel('Added', created.firstName),
 			);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : 'Failed to add person');
@@ -577,9 +583,8 @@ export function AddPersonModal() {
 					for (const rel of relationships) {
 						await api.removeRelationship(rel.id).catch(() => {});
 					}
-					await refreshTree();
 				},
-				`Link ${targRelationType} ${existing?.firstName ?? ''}`.trim(),
+				undoLabel('Linked', existing?.firstName ?? 'person'),
 			);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : 'Failed to link person');

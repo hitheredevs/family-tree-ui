@@ -71,6 +71,7 @@ export type AppAction =
 	| { type: 'CLOSE_MANAGE_RELATIONSHIPS_MODAL' }
 	| { type: 'PUSH_UNDO'; entry: UndoEntry }
 	| { type: 'POP_UNDO' }
+	| { type: 'REMOVE_UNDO'; entry: UndoEntry }
 	| { type: 'TREE_MUTATED' };
 
 /* ------------------------------------------------------------------ */
@@ -194,6 +195,12 @@ function reducer(state: AppState, action: AppAction): AppState {
 				undoStack: state.undoStack.slice(0, -1),
 			};
 
+		case 'REMOVE_UNDO':
+			return {
+				...state,
+				undoStack: state.undoStack.filter((entry) => entry !== action.entry),
+			};
+
 		case 'TREE_MUTATED':
 			return { ...state, treeVersion: state.treeVersion + 1 };
 
@@ -213,6 +220,19 @@ interface FamilyTreeContextType {
 	centerPersonId: string;
 	treeVersion: number;
 	refreshTree: () => Promise<void>;
+	/** Reverses the latest change: the undo bar, the toolbar button or Ctrl/⌘+Z */
+	undo: () => Promise<void>;
+	undoing: boolean;
+	/** Outcome of the last undo, shown by the undo bar */
+	undoResult: UndoResult | null;
+}
+
+export interface UndoResult {
+	ok: boolean;
+	label: string;
+	error?: string;
+	/** Changes on every undo so the bar can show the newest result */
+	id: number;
 }
 
 const FamilyTreeContext = createContext<FamilyTreeContextType | null>(null);
@@ -274,6 +294,40 @@ export function FamilyTreeProvider({ children, initialUser }: ProviderProps) {
 		}
 	}, [centerPersonId]);
 
+	const undoStackRef = useRef(state.undoStack);
+	useEffect(() => {
+		undoStackRef.current = state.undoStack;
+	}, [state.undoStack]);
+	const undoingRef = useRef(false);
+	const [undoing, setUndoing] = useState(false);
+	const [undoResult, setUndoResult] = useState<UndoResult | null>(null);
+
+	const undo = useCallback(async () => {
+		const entry = undoStackRef.current[undoStackRef.current.length - 1];
+		if (!entry || undoingRef.current) return;
+		undoingRef.current = true;
+		setUndoing(true);
+		try {
+			await entry.action();
+			dispatch({ type: 'REMOVE_UNDO', entry });
+			setUndoResult({ ok: true, label: entry.label, id: Date.now() });
+		} catch (err) {
+			// Keep the entry so it can be tried again
+			setUndoResult({
+				ok: false,
+				label: entry.label,
+				error: err instanceof Error ? err.message : 'Undo failed',
+				id: Date.now(),
+			});
+		} finally {
+			undoingRef.current = false;
+			setUndoing(false);
+			// The canvas only redraws when treeVersion changes
+			dispatch({ type: 'TREE_MUTATED' });
+			await refreshTree();
+		}
+	}, [refreshTree]);
+
 	return (
 		<FamilyTreeContext.Provider
 			value={{
@@ -283,6 +337,9 @@ export function FamilyTreeProvider({ children, initialUser }: ProviderProps) {
 				centerPersonId,
 				treeVersion: state.treeVersion,
 				refreshTree,
+				undo,
+				undoing,
+				undoResult,
 			}}
 		>
 			{children}

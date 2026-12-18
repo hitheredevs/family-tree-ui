@@ -45,6 +45,8 @@ export interface SpouseLineGeom {
 
 export interface BracketGeom {
     color: string;
+    /** sorted parent ids — one family can have brackets on several rows */
+    familyKey: string;
     /** Parent junction → bar, routed through gaps between nodes */
     trunk: Array<{ x: number; y: number }>;
     barY: number;
@@ -214,13 +216,35 @@ export function buildEdgeGeometry<N extends { id: string; x: number; y: number }
         return i > 0 ? rowYs[i - 1] : y - 600;
     };
 
+    /** The clear stretch of row y around x, between its two neighbours */
+    const channelSpan = (y: number, x: number) => {
+        const xs = rowXs.get(y) ?? [];
+        let lo = 0;
+        let hi = xs.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (xs[mid] < x) lo = mid + 1;
+            else hi = mid;
+        }
+        const left = lo > 0 ? xs[lo - 1] : -Infinity;
+        const right = lo < xs.length ? xs[lo] : Infinity;
+        return {
+            key: `${left}|${right}`,
+            lo: left === -Infinity ? x - 4 * ROUTE_CLEAR : left + ROUTE_CLEAR,
+            hi: right === Infinity ? x + 4 * ROUTE_CLEAR : right - ROUTE_CLEAR,
+        };
+    };
+
     /* ---- One bracket per (family, children's row) ---- */
     interface RawBracket {
         familyKey: string;
         color: string;
+        parentRowY: number;
+        childRowY: number;
         /** trunk up to (but not including) the bar */
         trunk: Array<{ x: number; y: number }>;
-        trunkX: number;
+        /** where the trunk currently is while it is being routed */
+        x: number;
         /** the gap the bar sits in: just above the children's row */
         gapTop: number;
         gapBot: number;
@@ -259,41 +283,95 @@ export function buildEdgeGeometry<N extends { id: string; x: number; y: number }
         }
 
         for (const [childRowY, rowChildren] of byRow) {
-            const children = rowChildren.sort((a, b) => a.x - b.x);
-            const gapTop = rowAbove(childRowY) + NODE_BOTTOM;
-            const gapBot = childRowY - NODE_TOP;
-
-            // Walk down from the parents. In every row between parents
-            // and children, step sideways (in the gap above that row)
-            // into the nearest clear channel, so the trunk never runs
-            // through someone. Children one row down need no steps.
-            let x = junctionX;
-            const trunk = [{ x, y: parentRowY + NODE_BOTTOM }];
-            for (const ry of rowYs) {
-                if (ry <= parentRowY || ry >= childRowY) continue;
-                const nx = channelX(ry, x);
-                if (nx !== x) {
-                    const top = rowAbove(ry) + NODE_BOTTOM;
-                    const jogY = top + (ry - NODE_TOP - top) * 0.12;
-                    trunk.push({ x, y: jogY }, { x: nx, y: jogY });
-                    x = nx;
-                }
-            }
-
-            const xs = [x, ...children.map((c) => c.x)];
             rawBrackets.push({
                 familyKey,
                 color,
-                trunk,
-                trunkX: x,
-                gapTop,
-                gapBot,
-                children,
-                minX: Math.min(...xs),
-                maxX: Math.max(...xs),
+                parentRowY,
+                childRowY,
+                trunk: [{ x: junctionX, y: parentRowY + NODE_BOTTOM }],
+                x: junctionX,
+                gapTop: rowAbove(childRowY) + NODE_BOTTOM,
+                gapBot: childRowY - NODE_TOP,
+                children: rowChildren.sort((a, b) => a.x - b.x),
+                minX: 0,
+                maxX: 0,
                 track: 0,
             });
         }
+    }
+
+    /* ---- Trunks: walk down from the parents, row by row. In every row
+     * between parents and children a trunk steps sideways (in the gap
+     * above that row) into a clear channel, so it never runs through
+     * someone. All trunks crossing a row are routed together: families
+     * sharing a channel get their own line in it, and their sideways
+     * steps get their own heights, so two families are never drawn on
+     * top of each other (which reads as a relation that isn't there). */
+    const SPREAD_STEP = 22;
+    const JOG_STEP = 10;
+    for (const ry of rowYs) {
+        const active = rawBrackets.filter((b) => b.parentRowY < ry && ry < b.childRowY);
+        if (active.length === 0) continue;
+
+        const channels = new Map<
+            string,
+            { lo: number; hi: number; items: Array<{ b: RawBracket; want: number }> }
+        >();
+        for (const b of active) {
+            const want = channelX(ry, b.x);
+            const span = channelSpan(ry, want);
+            const channel = channels.get(span.key);
+            if (channel) channel.items.push({ b, want });
+            else channels.set(span.key, { lo: span.lo, hi: span.hi, items: [{ b, want }] });
+        }
+
+        const moves: Array<{ b: RawBracket; nx: number }> = [];
+        for (const channel of channels.values()) {
+            const { items } = channel;
+            if (items.length === 1) {
+                if (items[0].want !== items[0].b.x) moves.push({ b: items[0].b, nx: items[0].want });
+                continue;
+            }
+            // One line per family (a family with children on several rows
+            // keeps a single line), in the order they arrive so the
+            // parallel lines don't cross
+            const families = [...new Set(items.map((it) => it.b.familyKey))];
+            const firstX = new Map<string, number>();
+            for (const it of items) {
+                const seen = firstX.get(it.b.familyKey);
+                if (seen === undefined || it.b.x < seen) firstX.set(it.b.familyKey, it.b.x);
+            }
+            families.sort((p, q) => firstX.get(p)! - firstX.get(q)! || p.localeCompare(q));
+            const n = families.length;
+            const step = Math.max(0, Math.min(SPREAD_STEP, (channel.hi - channel.lo) / (n + 1)));
+            const half = (step * (n - 1)) / 2;
+            const wanted = items.reduce((s, it) => s + it.want, 0) / items.length;
+            const centre = n === 1 ? items[0].want : Math.min(Math.max(wanted, channel.lo + half), channel.hi - half);
+            const slot = new Map(families.map((f, i) => [f, centre - half + i * step]));
+            for (const it of items) {
+                const nx = slot.get(it.b.familyKey)!;
+                if (Math.abs(nx - it.b.x) > 0.01) moves.push({ b: it.b, nx });
+            }
+        }
+        if (moves.length === 0) continue;
+
+        const top = rowAbove(ry) + NODE_BOTTOM;
+        const gapH = ry - NODE_TOP - top;
+        moves.sort((p, q) => p.b.x - q.b.x || p.nx - q.nx);
+        const jogFamilies = [...new Set(moves.map((m) => m.b.familyKey))];
+        const jogStep =
+            jogFamilies.length > 1 ? Math.min(JOG_STEP, (gapH * 0.14) / (jogFamilies.length - 1)) : 0;
+        for (const { b, nx } of moves) {
+            const jogY = top + gapH * 0.06 + jogFamilies.indexOf(b.familyKey) * jogStep;
+            b.trunk.push({ x: b.x, y: jogY }, { x: nx, y: jogY });
+            b.x = nx;
+        }
+    }
+
+    for (const b of rawBrackets) {
+        const xs = [b.x, ...b.children.map((c) => c.x)];
+        b.minX = Math.min(...xs);
+        b.maxX = Math.max(...xs);
     }
 
     /* ---- Lanes: bars sharing a gap get their own height when they
@@ -335,7 +413,7 @@ export function buildEdgeGeometry<N extends { id: string; x: number; y: number }
 
     for (const b of rawBrackets) {
         const barY = barYOf.get(b) ?? (b.gapTop + b.gapBot) / 2;
-        const trunk = [...b.trunk, { x: b.trunkX, y: barY }];
+        const trunk = [...b.trunk, { x: b.x, y: barY }];
         const drops = b.children.map((c) => ({ x: c.x, topY: c.y - NODE_TOP }));
 
         const memberIds = new Set<string>(b.familyKey.split(','));
@@ -345,6 +423,7 @@ export function buildEdgeGeometry<N extends { id: string; x: number; y: number }
         const allY = [...trunk.map((p) => p.y), ...drops.map((d) => d.topY), barY];
         brackets.push({
             color: b.color,
+            familyKey: b.familyKey,
             trunk,
             barY,
             drops,

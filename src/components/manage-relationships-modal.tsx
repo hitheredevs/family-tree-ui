@@ -5,7 +5,7 @@ import { PersonCombobox } from './person-combobox';
 import { getParentLabel } from '../utils/person-labels';
 
 export function ManageRelationshipsModal() {
-	const { state, dispatch, refreshTree } = useFamilyTree();
+	const { state, dispatch, refreshTree, treeVersion } = useFamilyTree();
 	const { manageRelationshipsModal } = state;
 
 	const [relationships, setRelationships] = useState<
@@ -37,11 +37,12 @@ export function ManageRelationshipsModal() {
 		}
 	}, [personId]);
 
+	// Reload on open and after any tree change, including an undo from the undo bar
 	useEffect(() => {
 		if (manageRelationshipsModal.isOpen && personId) {
 			loadRelationships();
 		}
-	}, [manageRelationshipsModal.isOpen, personId, loadRelationships]);
+	}, [manageRelationshipsModal.isOpen, personId, loadRelationships, treeVersion]);
 
 	if (!manageRelationshipsModal.isOpen || !personId) return null;
 
@@ -56,20 +57,35 @@ export function ManageRelationshipsModal() {
 	}
 
 	async function handleRemoveRelationship(relId: string) {
+		const removed = relationships.find((r) => r.id === relId);
 		try {
 			await api.removeRelationship(relId);
 
-			// Push undo — we can't perfectly reverse a delete, but refresh is enough
-			dispatch({
-				type: 'PUSH_UNDO',
-				entry: {
-					label: 'Remove relationship',
-					action: async () => {
-						// The relationship is gone; undo would require re-creating it.
-						// We store enough info to do that.
+			// Undo re-creates the link (and its divorced/pending status)
+			if (removed) {
+				const nameOf = (id: string) =>
+					state.people[id]?.firstName?.toUpperCase() ?? 'someone';
+				dispatch({
+					type: 'PUSH_UNDO',
+					entry: {
+						// e.g. "Removed: AZHAR MAHMOOD child of SHABNAM"
+						label: `Removed: ${nameOf(removed.source_person_id)} ${removed.relationship_type.toLowerCase()} of ${nameOf(removed.target_person_id)}`,
+						action: async () => {
+							const link = {
+								sourcePersonId: removed.source_person_id,
+								targetPersonId: removed.target_person_id,
+							};
+							await api.addRelationship({
+								...link,
+								relationshipType: removed.relationship_type,
+							});
+							if (removed.status === 'divorced' || removed.status === 'pending') {
+								await api.updateRelationshipStatus({ ...link, status: removed.status });
+							}
+						},
 					},
-				},
-			});
+				});
+			}
 
 			await loadRelationships();
 			dispatch({ type: 'TREE_MUTATED' });
@@ -98,10 +114,9 @@ export function ManageRelationshipsModal() {
 			dispatch({
 				type: 'PUSH_UNDO',
 				entry: {
-					label: `Add ${relationshipType} arrow`,
+					label: `Added ${relationshipType.toLowerCase()} link`,
 					action: async () => {
 						await api.removeRelationship(forwardId);
-						await refreshTree();
 					},
 				},
 			});

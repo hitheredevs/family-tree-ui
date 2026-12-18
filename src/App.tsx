@@ -15,6 +15,7 @@ import { PeopleScreen } from './components/people/people-screen';
 import { AskScreen } from './components/ask/ask-screen';
 import { EventsScreen } from './components/events/events-screen';
 import { FixerScreen } from './components/fixer/fixer-screen';
+import { UndoBar } from './components/undo-bar';
 import type { User } from './types';
 import {
 	ApiError,
@@ -34,7 +35,7 @@ import { LanguageProvider } from './state/language-context';
 /* ------------------------------------------------------------------ */
 
 function AppContent({ onLogout }: { onLogout: () => void }) {
-	const { state, dispatch, refreshTree } = useFamilyTree();
+	const { state, dispatch, refreshTree, undo } = useFamilyTree();
 	const [activeView, setActiveView] = useState<AppView>('tree');
 
 	const handleOpenProfile = useCallback(() => setActiveView('profile'), []);
@@ -46,32 +47,20 @@ function AppContent({ onLogout }: { onLogout: () => void }) {
 		refreshTree();
 	}, [refreshTree]);
 
-	// Global Ctrl+Z undo handler
-	const handleUndo = useCallback(async () => {
-		const stack = state.undoStack;
-		if (stack.length === 0) return;
-
-		const last = stack[stack.length - 1];
-		dispatch({ type: 'POP_UNDO' });
-
-		try {
-			await last.action();
-			await refreshTree();
-		} catch (err) {
-			console.error('Undo failed:', err);
-		}
-	}, [state.undoStack, dispatch, refreshTree]);
-
+	// Ctrl/⌘+Z undoes the latest tree change (phones use the undo bar)
 	useEffect(() => {
 		function onKeyDown(e: KeyboardEvent) {
-			if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
-				e.preventDefault();
-				handleUndo();
-			}
+			if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+			if (e.key.toLowerCase() !== 'z') return;
+			// Inside a text field it undoes the typing, not the tree
+			const target = e.target as HTMLElement | null;
+			if (target?.isContentEditable || target?.closest('input, textarea, select')) return;
+			e.preventDefault();
+			void undo();
 		}
 		window.addEventListener('keydown', onKeyDown);
 		return () => window.removeEventListener('keydown', onKeyDown);
-	}, [handleUndo]);
+	}, [undo]);
 
 	if (state.loading && Object.keys(state.people).length === 0) {
 		return (
@@ -166,18 +155,13 @@ function AppContent({ onLogout }: { onLogout: () => void }) {
 					{activeView === 'menu' && (
 						<MenuScreen onLogout={onLogout} onOpenFixer={handleOpenFixer} />
 					)}
+
+					<UndoBar />
 				</div>
 
 				{/* Modals that can appear on top of any view */}
 				<AddPersonModal />
 				<ManageRelationshipsModal />
-
-				{/* Undo indicator */}
-				{state.undoStack.length > 0 && (
-					<div className='absolute bottom-24 right-4 md:bottom-4 z-10 rounded-xl bg-stone-800/90 px-3 py-1.5 text-xs text-stone-100 shadow-lg backdrop-blur-sm'>
-						⌘Z to undo: {state.undoStack[state.undoStack.length - 1].label}
-					</div>
-				)}
 
 				{/* Mobile bottom navigation */}
 				<div className='z-20 shrink-0 md:hidden'>

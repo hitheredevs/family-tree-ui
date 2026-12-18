@@ -9,6 +9,7 @@ import {
 	Users,
 	X,
 	GitBranch,
+	Undo2,
 } from 'lucide-react';
 import type { Person } from '../types';
 import { useFamilyTree } from '../state/family-tree-context';
@@ -83,8 +84,9 @@ function computeLineageSet(
 }
 
 export function TreeCanvas({ onPersonOpen }: { onPersonOpen?: () => void }) {
-	const { state, dispatch, centerPersonId, refreshTree, treeVersion } =
+	const { state, dispatch, centerPersonId, refreshTree, treeVersion, undo, undoing } =
 		useFamilyTree();
+	const lastChange = state.undoStack[state.undoStack.length - 1];
 	const containerRef = useRef<HTMLDivElement>(null);
 	const rendererRef = useRef<CanvasTreeRenderer | null>(null);
 	const overlayWrapRef = useRef<HTMLDivElement>(null);
@@ -350,8 +352,22 @@ export function TreeCanvas({ onPersonOpen }: { onPersonOpen?: () => void }) {
 			className='w-full h-full overflow-hidden relative select-none touch-none'
 			style={{ background: '#faf9f7' }}
 		>
-			{/* ── Top-right: my-line toggle + search + refresh ── */}
+			{/* ── Top-right: undo + my-line toggle + search + refresh ── */}
 			<div className='absolute top-4 right-4 z-10 flex gap-2'>
+				{lastChange && (
+					<button
+						onClick={(e) => {
+							e.stopPropagation();
+							void undo();
+						}}
+						disabled={undoing}
+						title={`Undo: ${lastChange.label}`}
+						aria-label={`Undo: ${lastChange.label}`}
+						className={`${ctrlBtn} disabled:opacity-50`}
+					>
+						<Undo2 size={15} />
+					</button>
+				)}
 				<button
 					onClick={(e) => {
 						e.stopPropagation();
